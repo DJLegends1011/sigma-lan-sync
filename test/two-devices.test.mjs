@@ -1107,3 +1107,42 @@ test('syncing when one side has an extra assistant session and uninstalled enabl
     assert.deepEqual(nothingToDo(await dryRun(phone, deskId)), [], 'Phone Check shows 0 changes immediately after pulling from desktop');
     assert.deepEqual(nothingToDo(await dryRun(desk, phoneId)), [], 'Desktop Check still shows 0 changes');
 });
+
+test('a preset and persona made apart on each device keep a chat\'s pin across a sync, and Mirror lines up their ids', async () => {
+    const ok = (r) => { assert.ok(r.status < 300, JSON.stringify(r.body)); return r.body; };
+    const blocks = [{ key: 'main', name: 'Main', kind: 'text', content: 'Twin.', role: 'system', position: 'pre_history', enabled: true }];
+    // the same preset and persona, made on each device on its own: same names, ids of their own
+    const deskPreset = ok(await desk.api('/presets', 'POST', { name: 'Twin Preset', blocks })).id;
+    const phonePreset = ok(await phone.api('/presets', 'POST', { name: 'Twin Preset', blocks })).id;
+    const deskPersona = ok(await desk.api('/personas', 'POST', { name: 'Twin Persona', description: 'Same on both.' })).id;
+    const phonePersona = ok(await phone.api('/personas', 'POST', { name: 'Twin Persona', description: 'Same on both.' })).id;
+    assert.notEqual(deskPreset, phonePreset);
+    assert.notEqual(deskPersona, phonePersona);
+    ok(await desk.api('/settings', 'PATCH', { 'ext:lan-sync:mode': 'incremental', 'ext:lan-sync:overwrite': 'exact' }));
+    ok(await phone.api('/settings', 'PATCH', { 'ext:lan-sync:mode': 'incremental', 'ext:lan-sync:overwrite': 'exact' }));
+    const presetOf = async (device, chatId) => (await device.api(`/presets/resolve?chatId=${chatId}`)).body.override ?? null;
+    const personaOf = async (device, chatId) => (await device.api(`/personas/resolve?chatId=${chatId}`)).body.override ?? null;
+
+    // Incremental: the phone pins its own copies; the desktop's pull lands the pin on the desktop's copies
+    ok(await phone.api(`/chats/${ids.deskChat}`, 'PATCH', { presetId: phonePreset, personaId: phonePersona }));
+    assert.equal((await dryRun(desk, phoneId)).chatsChanged, 1, 'the pin is a change the desktop can take');
+    await pull(desk, phoneId);
+    assert.equal(await presetOf(desk, ids.deskChat), deskPreset, 'the pin lands on the desktop\'s own copy, not dropped');
+    assert.equal(await personaOf(desk, ids.deskChat), deskPersona);
+    assert.deepEqual(nothingToDo(await dryRun(desk, phoneId)), [], 'Desktop Check is 0 straight after');
+    assert.deepEqual(nothingToDo(await dryRun(phone, deskId)), [], 'and the phone sees nothing to take either: the pins match by name');
+
+    // Mirror on the phone: its copies take the desktop's ids, and the chat follows them
+    ok(await phone.api('/settings', 'PATCH', { 'ext:lan-sync:mode': 'mirror' }));
+    await pull(phone, deskId);
+    const phonePresetIds = (await phone.api('/presets')).body.presets.filter(p => p.name === 'Twin Preset').map(p => p.id);
+    assert.deepEqual(phonePresetIds, [deskPreset], 'the phone\'s Twin Preset now has the desktop\'s id, and only one is left');
+    assert.equal((await phone.api(`/personas/${deskPersona}`)).status, 200, 'the phone\'s Twin Persona has the desktop\'s id');
+    assert.equal((await phone.api(`/personas/${phonePersona}`)).status, 404);
+    assert.equal(await presetOf(phone, ids.deskChat), deskPreset);
+    assert.equal(await personaOf(phone, ids.deskChat), deskPersona);
+    const blocksNow = (await phone.api(`/presets/${encodeURIComponent(deskPreset)}`)).body.blocks;
+    assert.equal(blocksNow[0].content, 'Twin.', 'the preset keeps its blocks under the new id');
+    assert.deepEqual(nothingToDo(await dryRun(phone, deskId)), [], 'Phone Check is 0 after the Mirror pull');
+    assert.deepEqual(nothingToDo(await dryRun(desk, phoneId)), [], 'Desktop Check is 0 too');
+});

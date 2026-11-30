@@ -383,6 +383,19 @@ export function buildManifestFromDb(db, paths, store, { datasets = DATASETS, inc
         try {
             asstRows = db.prepare('SELECT id, chat_id, name, messages, profile_id, updated_at FROM assistant_sessions ORDER BY chat_id, id').all();
         } catch { /* ignore if table absent */ }
+        // a chat's preset and persona as the other device can match them: the same preset made on each device
+        // has its own id there, and the pull matches it by name, so the comparison does too (portableDigest)
+        const pinKeys = (rows) => {
+            const counts = new Map();
+            for (const r of rows) { const k = String(r.name || '').trim().toLowerCase(); if (k) counts.set(k, (counts.get(k) || 0) + 1); }
+            return new Map(rows.map((r) => {
+                const k = String(r.name || '').trim().toLowerCase();
+                return [r.id, k && counts.get(k) === 1 ? `n:${k}` : `i:${r.id}`];
+            }));
+        };
+        const presetKeys = pinKeys(db.prepare('SELECT id, name FROM presets').all());
+        const personaKeys = pinKeys(db.prepare('SELECT id, name FROM personas').all());
+        const pinKey = (keys, id) => (id ? keys.get(id) || `i:${id}` : '');
         const worldsByChat = new Map();
         for (const r of worldRows) {
             if (!worldsByChat.has(r.chat_id)) worldsByChat.set(r.chat_id, []);
@@ -405,7 +418,10 @@ export function buildManifestFromDb(db, paths, store, { datasets = DATASETS, inc
                 rowsDigest = sha256(`${rawList.join('\n')}|${attSig}`);
             }
             fresh.chats[ch.id] = { key, rows: rowsDigest };
-            const baseDigest = sha256(`${rowsDigest}|${ch.chat_metadata || '{}'}|${ch.draft || ''}|${ch.persona_id || ''}|${ch.preset_id || ''}|${(worldsByChat.get(ch.id) || []).join(',')}`);
+            const worldList = (worldsByChat.get(ch.id) || []).join(',');
+            const baseDigest = sha256(`${rowsDigest}|${ch.chat_metadata || '{}'}|${ch.draft || ''}|${ch.persona_id || ''}|${ch.preset_id || ''}|${worldList}`);
+            // baseDigest stays as it was, for a device on an older LAN Sync; two new devices compare this one
+            const portableDigest = sha256(`${rowsDigest}|${ch.chat_metadata || '{}'}|${ch.draft || ''}|${pinKey(personaKeys, ch.persona_id)}|${pinKey(presetKeys, ch.preset_id)}|${worldList}`);
             const asstList = asstByChat.get(ch.id) || [];
             const asstSessions = asstList.map(a => ({
                 id: a.id,
@@ -427,6 +443,7 @@ export function buildManifestFromDb(db, paths, store, { datasets = DATASETS, inc
                 updatedAt: ch.updated_at ?? 0,
                 asstUpdatedAt,
                 baseDigest,
+                portableDigest,
                 asstDigest,
                 asstSessions,
                 messageCount: ch.message_count ?? 0,

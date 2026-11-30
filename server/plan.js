@@ -162,7 +162,10 @@ export function makePlan(source, target, { datasets, mode, overwrite }) {
             if (!t) { plan.chats.create.push({ id: s.id, charId: s.charId, name: s.name }); continue; }
             matchedTargetIds.add(t.id);
             if (s.baseDigest !== undefined && t.baseDigest !== undefined) {
-                const baseDiff = s.baseDigest !== t.baseDigest || s.name !== t.name;
+                // portableDigest names a chat's preset and persona by name, as the pull matches them; an older
+                // device has only baseDigest, which names them by this device's own ids
+                const bothPortable = s.portableDigest !== undefined && t.portableDigest !== undefined;
+                const baseDiff = (bothPortable ? s.portableDigest !== t.portableDigest : s.baseDigest !== t.baseDigest) || s.name !== t.name;
                 let syncAsst = false;
                 let asstKept = false;
                 if (Array.isArray(s.asstSessions) && Array.isArray(t.asstSessions)) {

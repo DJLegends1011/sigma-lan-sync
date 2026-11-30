@@ -152,6 +152,7 @@ export async function runPull({ db, paths, ctx, peer, store, options, aliases = 
     fs.writeFileSync(tmpSnap, snapBytes);
 
     let filesToDelete = [];
+    let filesToRename = [];
     let missingExtensions = previewMissingExts;
     try {
         note('Applying database changes', 0, Math.max(1, totalChanges));
@@ -168,9 +169,15 @@ export async function runPull({ db, paths, ctx, peer, store, options, aliases = 
             aliases: known,
         });
         filesToDelete = mergeOut.filesToDelete;
+        filesToRename = mergeOut.filesToRename || [];
         if (mergeOut.missingExtensions.length) missingExtensions = mergeOut.missingExtensions;
     } finally {
         try { fs.unlinkSync(tmpSnap); } catch { /* ignore */ }
+    }
+
+    // A persona that took the source's id in Mirror brings its avatar file along (before any delete of that name)
+    for (const [from, to] of filesToRename) {
+        try { if (fs.existsSync(from) && !fs.existsSync(to)) fs.renameSync(from, to); } catch { /* the media step fetches it */ }
     }
 
     // Delete local physical files removed in Mirror mode
@@ -261,6 +268,7 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
     const mirror = mode === 'mirror';
     const preferNewer = overwrite === 'prefer-newer';
     const filesToDelete = [];
+    const filesToRename = [];
     const missingExtensionsSet = new Set();
 
     db.prepare('ATTACH DATABASE ? AS remote').run(tmpSnap);
@@ -278,6 +286,35 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
                 .map(c => `"${c}" = excluded."${c}"`)
                 .join(', ');
             return `INSERT INTO "${table}" (${colList}) VALUES (${valList}) ON CONFLICT(${conflictCols.map(c => `"${c}"`).join(', ')}) DO UPDATE SET ${upd}`;
+        };
+
+        // Mirror: a preset or persona this device matched to the source's by name, under an id of its own, takes
+        // the source's id, so the two libraries line up id for id and a chat's pin needs no translating again.
+        // Every row that names it moves with it; foreign keys are off for the merge, so nothing cascades.
+        const tablesWithColumn = (col) => db.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()
+            .map(r => r.name)
+            .filter(t => db.pragma(`main.table_xinfo("${t}")`).some(c => c.name === col));
+        const adoptSetting = (key, fromId, toId) => {
+            const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+            if (!row) return;
+            let v = row.value;
+            try { v = JSON.parse(v); } catch { /* raw */ }
+            if (v === fromId) db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(JSON.stringify(toId), key);
+        };
+        const adoptId = (kind, fromId, toId) => {
+            if (!fromId || !toId || fromId === toId) return false;
+            const table = kind === 'preset' ? 'presets' : 'personas';
+            const col = kind === 'preset' ? 'preset_id' : 'persona_id';
+            // the source's id already names another row here, or the local row is gone: leave things as they are
+            if (db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).get(toId)) return false;
+            if (!db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).get(fromId)) return false;
+            db.prepare(`UPDATE ${table} SET id = ? WHERE id = ?`).run(toId, fromId);
+            for (const t of tablesWithColumn(col)) db.prepare(`UPDATE "${t}" SET ${col} = ? WHERE ${col} = ?`).run(toId, fromId);
+            adoptSetting(kind === 'preset' ? 'activePresetId' : 'activePersonaId', fromId, toId);
+            if (kind === 'persona' && paths?.personaAvatarsDir) {
+                filesToRename.push([path.join(paths.personaAvatarsDir, `${fromId}.png`), path.join(paths.personaAvatarsDir, `${toId}.png`)]);
+            }
+            return true;
         };
 
         const tx = db.transaction(() => {
@@ -605,10 +642,17 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
                         locByUniqueName.set(k, p.id);
                     }
                 }
+                // the local ids Mirror moved to the source's, so a plan entry naming the old one lands on the new
+                const personaAdopted = new Map();
                 for (const rp of remPersonas) {
-                    const dst = locById.get(rp.id) || locByUniqueName.get(String(rp.name || '').trim().toLowerCase());
+                    let dst = locById.get(rp.id) || locByUniqueName.get(String(rp.name || '').trim().toLowerCase());
+                    if (dst && mirror && adoptId('persona', dst, rp.id)) {
+                        personaAdopted.set(dst, rp.id);
+                        dst = rp.id;
+                    }
                     if (dst) personaIdMap.set(rp.id, dst);
                 }
+                const personaTarget = (id) => personaAdopted.get(id) || id;
 
                 const upsertPersona = db.prepare(upsertSql('personas', ['id']));
                 const syncPersonaRow = (srcId, dstId) => {
@@ -629,8 +673,9 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
 
                 for (const p of plan.personas.create) syncPersonaRow(p.id, p.id);
                 for (const p of plan.personas.update) {
-                    personaIdMap.set(p.id, p.targetId);
-                    if (p.base !== false) syncPersonaRow(p.id, p.targetId);
+                    const dstId = personaTarget(p.targetId);
+                    personaIdMap.set(p.id, dstId);
+                    if (p.base !== false) syncPersonaRow(p.id, dstId);
                 }
                 if (mirror) {
                     for (const delId of plan.personas.delete) {
@@ -679,8 +724,34 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
                     }
                 };
 
+                // every source preset this device holds, by id or else by name (the planner's match), maps to its
+                // local id even when the preset itself is unchanged, so a chat pinned to it keeps its pin
+                const locPresets = db.prepare('SELECT id, name FROM presets').all();
+                const locPresetIds = new Set(locPresets.map(p => p.id));
+                const locPresetByName = new Map(locPresets.map(p => [String(p.name || '').trim().toLowerCase(), p.id]));
+                const presetAdopted = new Map();
+                const presetTarget = (id) => presetAdopted.get(id) || id;
+                // a local preset already matched to one source preset is never renamed for a second of the same name
+                const presetClaimed = new Set();
+                const remPresets = db.prepare('SELECT id, name FROM remote.presets').all();
+                for (const rp of remPresets) if (locPresetIds.has(rp.id)) presetClaimed.add(rp.id);
+                for (const rp of remPresets) {
+                    let dst = locPresetIds.has(rp.id) ? rp.id : locPresetByName.get(String(rp.name || '').trim().toLowerCase());
+                    if (!dst) continue;
+                    dst = presetTarget(dst);
+                    const claimed = presetClaimed.has(dst);
+                    presetClaimed.add(dst);
+                    if (mirror && !claimed && adoptId('preset', dst, rp.id)) {
+                        presetAdopted.set(dst, rp.id);
+                        locPresetIds.delete(dst);
+                        locPresetIds.add(rp.id);
+                        dst = rp.id;
+                    }
+                    presetIdMap.set(rp.id, dst);
+                }
+
                 for (const p of plan.presets.create) syncPresetRow(p.id, p.id);
-                for (const p of plan.presets.update) syncPresetRow(p.id, p.targetId);
+                for (const p of plan.presets.update) syncPresetRow(p.id, presetTarget(p.targetId));
                 if (mirror) {
                     for (const delId of plan.presets.delete) {
                         db.prepare('UPDATE chats SET preset_id = NULL WHERE preset_id = ?').run(delId);
@@ -1072,7 +1143,7 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
         try { db.pragma('foreign_keys = ON'); } catch { /* ignore */ }
         try { db.exec('DETACH DATABASE remote'); } catch { /* ignore */ }
     }
-    return { filesToDelete, missingExtensions: [...missingExtensionsSet] };
+    return { filesToDelete, filesToRename, missingExtensions: [...missingExtensionsSet] };
 }
 
 /**
