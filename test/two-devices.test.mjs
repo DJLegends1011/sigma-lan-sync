@@ -1159,11 +1159,11 @@ test('Mirror adoption: a persona that changed keeps its new avatar under the ado
     const put = await fetch(`${desk.base}/api/personas/${deskP}/avatar`, { method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: png });
     assert.equal(put.status, 200);
 
-    // two presets of one name on the desktop, one on the phone; a chat pinned to the second
+    // two presets of one name on the desktop, one on the phone; a chat pinned to the first (the double rename left it dangling)
     const dupA = ok(await desk.api('/presets', 'POST', { name: 'Dup Preset', blocks })).id;
     const dupB = ok(await desk.api('/presets', 'POST', { name: 'Dup Preset', blocks })).id;
     const dupL = ok(await phone.api('/presets', 'POST', { name: 'Dup Preset', blocks })).id;
-    ok(await desk.api(`/chats/${ids.deskChat}`, 'PATCH', { presetId: dupB }));
+    ok(await desk.api(`/chats/${ids.deskChat}`, 'PATCH', { presetId: dupA }));
 
     await pull(phone, deskId);
 
