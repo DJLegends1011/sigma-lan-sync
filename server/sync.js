@@ -153,6 +153,7 @@ export async function runPull({ db, paths, ctx, peer, store, options, aliases = 
 
     let filesToDelete = [];
     let filesToRename = [];
+    let personaAdopted = new Map();
     let missingExtensions = previewMissingExts;
     try {
         note('Applying database changes', 0, Math.max(1, totalChanges));
@@ -170,6 +171,7 @@ export async function runPull({ db, paths, ctx, peer, store, options, aliases = 
         });
         filesToDelete = mergeOut.filesToDelete;
         filesToRename = mergeOut.filesToRename || [];
+        personaAdopted = mergeOut.personaAdopted || new Map();
         if (mergeOut.missingExtensions.length) missingExtensions = mergeOut.missingExtensions;
     } finally {
         try { fs.unlinkSync(tmpSnap); } catch { /* ignore */ }
@@ -215,7 +217,7 @@ export async function runPull({ db, paths, ctx, peer, store, options, aliases = 
         } else if (rf.kind === 'personas' && rf.relPath.endsWith('.png')) {
             const srcId = rf.relPath.slice(0, -4);
             const upd = plan.personas.update.find(u => u.id === srcId);
-            const dstId = upd ? upd.targetId : srcId;
+            const dstId = upd ? (personaAdopted.get(upd.targetId) || upd.targetId) : srcId;
             localRel = `${dstId}.png`;
         }
 
@@ -269,6 +271,8 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
     const preferNewer = overwrite === 'prefer-newer';
     const filesToDelete = [];
     const filesToRename = [];
+    // old local persona id -> the source's id it took in Mirror (the media step names avatars by it)
+    const personaAdopted = new Map();
     const missingExtensionsSet = new Set();
 
     db.prepare('ATTACH DATABASE ? AS remote').run(tmpSnap);
@@ -293,7 +297,7 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
         // Every row that names it moves with it; foreign keys are off for the merge, so nothing cascades.
         const tablesWithColumn = (col) => db.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()
             .map(r => r.name)
-            .filter(t => db.pragma(`main.table_xinfo("${t}")`).some(c => c.name === col));
+            .filter(t => db.pragma(`main.table_xinfo("${t.replace(/"/g, '""')}")`).some(c => c.name === col));
         const adoptSetting = (key, fromId, toId) => {
             const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
             if (!row) return;
@@ -309,7 +313,7 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
             if (db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).get(toId)) return false;
             if (!db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).get(fromId)) return false;
             db.prepare(`UPDATE ${table} SET id = ? WHERE id = ?`).run(toId, fromId);
-            for (const t of tablesWithColumn(col)) db.prepare(`UPDATE "${t}" SET ${col} = ? WHERE ${col} = ?`).run(toId, fromId);
+            for (const t of tablesWithColumn(col)) db.prepare(`UPDATE "${t.replace(/"/g, '""')}" SET ${col} = ? WHERE ${col} = ?`).run(toId, fromId);
             adoptSetting(kind === 'preset' ? 'activePresetId' : 'activePersonaId', fromId, toId);
             if (kind === 'persona' && paths?.personaAvatarsDir) {
                 filesToRename.push([path.join(paths.personaAvatarsDir, `${fromId}.png`), path.join(paths.personaAvatarsDir, `${toId}.png`)]);
@@ -643,11 +647,15 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
                     }
                 }
                 // the local ids Mirror moved to the source's, so a plan entry naming the old one lands on the new
-                const personaAdopted = new Map();
                 for (const rp of remPersonas) {
                     let dst = locById.get(rp.id) || locByUniqueName.get(String(rp.name || '').trim().toLowerCase());
-                    if (dst && mirror && adoptId('persona', dst, rp.id)) {
+                    // a row that already took one source persona's id is never renamed for another
+                    const taken = Boolean(dst && personaAdopted.has(dst));
+                    if (dst) dst = personaAdopted.get(dst) || dst;
+                    if (dst && mirror && !taken && adoptId('persona', dst, rp.id)) {
                         personaAdopted.set(dst, rp.id);
+                        locById.delete(dst);
+                        locById.set(rp.id, rp.id);
                         dst = rp.id;
                     }
                     if (dst) personaIdMap.set(rp.id, dst);
@@ -746,6 +754,7 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
                         locPresetIds.delete(dst);
                         locPresetIds.add(rp.id);
                         dst = rp.id;
+                        presetClaimed.add(dst);
                     }
                     presetIdMap.set(rp.id, dst);
                 }
@@ -1143,7 +1152,7 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
         try { db.pragma('foreign_keys = ON'); } catch { /* ignore */ }
         try { db.exec('DETACH DATABASE remote'); } catch { /* ignore */ }
     }
-    return { filesToDelete, filesToRename, missingExtensions: [...missingExtensionsSet] };
+    return { filesToDelete, filesToRename, personaAdopted, missingExtensions: [...missingExtensionsSet] };
 }
 
 /**

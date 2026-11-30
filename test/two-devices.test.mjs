@@ -1146,3 +1146,41 @@ test('a preset and persona made apart on each device keep a chat\'s pin across a
     assert.deepEqual(nothingToDo(await dryRun(phone, deskId)), [], 'Phone Check is 0 after the Mirror pull');
     assert.deepEqual(nothingToDo(await dryRun(desk, phoneId)), [], 'Desktop Check is 0 too');
 });
+
+test('Mirror adoption: a persona that changed keeps its new avatar under the adopted id, and two same-named source presets never rename one local preset twice', async () => {
+    const ok = (r) => { assert.ok(r.status < 300, JSON.stringify(r.body)); return r.body; };
+    const blocks = [{ key: 'main', name: 'Main', kind: 'text', content: 'Dup.', role: 'system', position: 'pre_history', enabled: true }];
+    ok(await phone.api('/settings', 'PATCH', { 'ext:lan-sync:mode': 'mirror', 'ext:lan-sync:overwrite': 'exact' }));
+
+    // a persona made apart on each device that differs: the desktop's has an avatar and another description
+    const deskP = ok(await desk.api('/personas', 'POST', { name: 'Avatar Twin', description: 'Desktop words.' })).id;
+    const phoneP = ok(await phone.api('/personas', 'POST', { name: 'Avatar Twin', description: 'Phone words.' })).id;
+    const png = Buffer.from(await (await fetch(`${desk.base}/avatars/${ids.nova}.png`)).arrayBuffer());
+    const put = await fetch(`${desk.base}/api/personas/${deskP}/avatar`, { method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: png });
+    assert.equal(put.status, 200);
+
+    // two presets of one name on the desktop, one on the phone; a chat pinned to the second
+    const dupA = ok(await desk.api('/presets', 'POST', { name: 'Dup Preset', blocks })).id;
+    const dupB = ok(await desk.api('/presets', 'POST', { name: 'Dup Preset', blocks })).id;
+    const dupL = ok(await phone.api('/presets', 'POST', { name: 'Dup Preset', blocks })).id;
+    ok(await desk.api(`/chats/${ids.deskChat}`, 'PATCH', { presetId: dupB }));
+
+    await pull(phone, deskId);
+
+    // the persona took the desktop's id, its words and its avatar, and no file was left under the old id
+    const persona = (await phone.api(`/personas/${deskP}`)).body;
+    assert.equal(persona.description, 'Desktop words.');
+    assert.equal((await phone.api(`/personas/${phoneP}`)).status, 404);
+    const av = await fetch(`${phone.base}/persona-avatars/${deskP}.png`);
+    assert.equal(av.status, 200, 'the avatar is served under the adopted id');
+    const deskAv = Buffer.from(await (await fetch(`${desk.base}/persona-avatars/${deskP}.png`)).arrayBuffer());
+    assert.ok(Buffer.from(await av.arrayBuffer()).equals(deskAv), 'and it is the desktop\'s new picture');
+    assert.notEqual((await fetch(`${phone.base}/persona-avatars/${phoneP}.png`)).status, 200, 'nothing is written under the old id');
+
+    // the local Dup Preset was renamed once, to a desktop id, and the chat's pin points at an existing preset
+    const phoneDups = (await phone.api('/presets')).body.presets.filter(p => p.name === 'Dup Preset').map(p => p.id);
+    assert.ok(!phoneDups.includes(dupL), 'the phone\'s own id is gone');
+    assert.ok(phoneDups.every(id => id === dupA || id === dupB), JSON.stringify({ phoneDups, dupA, dupB }));
+    const pin = (await phone.api(`/presets/resolve?chatId=${ids.deskChat}`)).body.override;
+    assert.ok(pin && phoneDups.includes(pin), `the chat keeps a pin to an existing Dup Preset (got ${pin})`);
+});
