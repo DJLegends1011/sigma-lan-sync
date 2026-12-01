@@ -30,6 +30,8 @@ process.on('message', async ({ id, op, args = [] }) => {
     try {
         let result;
         if (op === 'importCard') result = await sigma.session.importCard(...args);
+        // the library file, for a test that writes a row no route writes (an Assistant turn's read context)
+        else if (op === 'dbFile') result = path.join(sigma.dataDir, 'default', 'library.db');
         else if (op === 'close') { sigma.close(); process.send({ id, ok: true }); process.exit(0); }
         else throw new Error(`unknown op ${op}`);
         process.send({ id, ok: true, result });

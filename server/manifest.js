@@ -447,6 +447,8 @@ export function buildManifestFromDb(db, paths, store, { datasets = DATASETS, inc
                 asstUpdatedAt,
                 baseDigest,
                 portableDigest,
+                // the portableDigest recipe: two devices compare it only when they make it the same way
+                pdv: 2,
                 asstDigest,
                 asstSessions,
                 messageCount: ch.message_count ?? 0,

@@ -810,6 +810,26 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
                     for (const l of links) {
                         db.prepare('INSERT OR REPLACE INTO message_attachments (message_id, attachment_id, pos) VALUES (?, ?, ?)').run(fresh, l.attachment_id, l.pos);
                     }
+                    remapAssistantIds(row.chat_id, id, fresh);
+                };
+                // that chat's Assistant turns name the messages they read by id (extra.context.ids, {seq: id}):
+                // they follow the move, so a proposal there still finds its message
+                const hasAsst = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'assistant_sessions'").get();
+                const remapAssistantIds = (chatId, fromId, toId) => {
+                    if (!hasAsst) return;
+                    for (const sess of db.prepare('SELECT id, messages FROM assistant_sessions WHERE chat_id = ?').all(chatId)) {
+                        let list;
+                        try { list = JSON.parse(sess.messages || '[]'); } catch { continue; }
+                        if (!Array.isArray(list)) continue;
+                        let changed = false;
+                        for (const m of list) {
+                            const ids = m?.extra?.context?.ids;
+                            if (!ids || typeof ids !== 'object') continue;
+                            for (const [k, v] of Object.entries(ids)) if (v === fromId) { ids[k] = toId; changed = true; }
+                        }
+                        // updated_at stays: this is the same session, not a newer one for prefer-newer to prefer
+                        if (changed) db.prepare('UPDATE assistant_sessions SET messages = ? WHERE id = ?').run(JSON.stringify(list), sess.id);
+                    }
                 };
                 const upsertAtt = db.prepare(upsertSql('attachments', null, null, true));
 

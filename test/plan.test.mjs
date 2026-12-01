@@ -245,3 +245,14 @@ test('makePlan does not count target-only assistant/studio sessions in increment
     assert.equal(mirrorPlan.chats.update.length, 1, 'in mirror mode, target-only assistant session will be removed so it is counted');
     assert.equal(mirrorPlan.settings.put.includes('enabledExtensions'), true, 'in mirror mode, local-only extension triviumdb will be removed so it is counted');
 });
+
+test('portableDigest is compared only between devices that make it the same way (pdv); else baseDigest decides', () => {
+    const c = (o) => chat('x', 'a', 'C', { baseDigest: 'b', asstSessions: [], ...o });
+    const lib = (o) => ({ characters: [char('a')], chats: [c(o)], worlds: [] });
+    const plan = (s, t) => makePlan(lib(s), lib(t), { datasets: all, mode: 'incremental', overwrite: 'exact' }).chats.update.length;
+    // one device a version behind: its portableDigest has no pdv and another recipe; equal baseDigest means no change
+    assert.equal(plan({ portableDigest: 'p-new', pdv: 2 }, { portableDigest: 'p-old' }), 0);
+    // same recipe: portableDigest decides, even when the raw-id baseDigest differs
+    assert.equal(plan({ portableDigest: 'p', pdv: 2 }, { portableDigest: 'p', pdv: 2, baseDigest: 'other' }), 0);
+    assert.equal(plan({ portableDigest: 'p1', pdv: 2 }, { portableDigest: 'p2', pdv: 2 }), 1);
+});

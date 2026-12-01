@@ -164,7 +164,8 @@ export function makePlan(source, target, { datasets, mode, overwrite }) {
             if (s.baseDigest !== undefined && t.baseDigest !== undefined) {
                 // portableDigest names a chat's preset and persona by name, as the pull matches them; an older
                 // device has only baseDigest, which names them by this device's own ids
-                const bothPortable = s.portableDigest !== undefined && t.portableDigest !== undefined;
+                // ... and only when both make it the same way (pdv), so a pair one version apart falls back to baseDigest
+                const bothPortable = s.portableDigest !== undefined && t.portableDigest !== undefined && s.pdv !== undefined && s.pdv === t.pdv;
                 const baseDiff = (bothPortable ? s.portableDigest !== t.portableDigest : s.baseDigest !== t.baseDigest) || s.name !== t.name;
                 let syncAsst = false;
                 let asstKept = false;

@@ -1194,11 +1194,23 @@ test('a synced chat keeps its message ids on the other device, even where that i
     const deskChat = ok(await desk.api(`/characters/${ids.nova}/chats`, 'POST', { name: 'Ids from the desk', messages: msgs('desk', 6) })).id;
     const phoneChat = ok(await phone.api(`/characters/${ids.nova}/chats`, 'POST', { name: 'Ids from the phone', messages: msgs('phone', 6) })).id;
     const deskIds = await idsOf(desk, deskChat);
+    // an Assistant turn on the phone's own chat that read its messages by id
+    const phoneIdsBefore = await idsOf(phone, phoneChat);
+    const sess = ok(await phone.api('/assistant/sessions', 'POST', { chatId: phoneChat, name: 'Reads by id' }));
+    const ctxIds = Object.fromEntries(phoneIdsBefore.map((id, seq) => [seq, id]));
+    // no route stores a turn's read context, so the row is written as the Assistant writes it
+    const phoneDbFile = await phone.call('dbFile');
+    { const pdb = new Database(phoneDbFile); pdb.prepare('UPDATE assistant_sessions SET messages = ? WHERE id = ?').run(JSON.stringify([{ role: 'user', content: 'look', extra: { context: { seqs: Object.keys(ctxIds).map(Number), ids: ctxIds } } }]), sess.id); pdb.close(); }
+    const storedCtx = async () => (await phone.api(`/assistant/sessions/${sess.id}`)).body.messages.find(m => m?.extra?.context?.ids)?.extra.context.ids;
+    assert.deepEqual(Object.values(await storedCtx()), phoneIdsBefore, 'the turn is stored with the ids it read');
 
     await pull(phone, deskId);
     assert.deepEqual(await idsOf(phone, deskChat), deskIds, 'the phone holds the desk chat under the desk\'s message ids');
     const phoneTexts = (await phone.api(`/chats/${phoneChat}`)).body.messages.map(m => m.content);
     assert.deepEqual(phoneTexts, msgs('phone', 6).map(m => m.mes), 'the phone\'s own chat lost nothing where its ids were taken');
+    const phoneIdsAfter = await idsOf(phone, phoneChat);
+    assert.notDeepEqual(phoneIdsAfter, phoneIdsBefore, 'the desk chat took ids the phone chat held, so this case is exercised');
+    assert.deepEqual(Object.values(await storedCtx()), phoneIdsAfter, 'the phone chat\'s Assistant turn follows its moved messages');
 
     await pull(desk, phoneId);
     assert.deepEqual(await idsOf(desk, phoneChat), await idsOf(phone, phoneChat), 'the desk holds the phone chat under the phone\'s ids');
