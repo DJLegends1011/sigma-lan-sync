@@ -1,61 +1,89 @@
 # LAN Sync for Project Σ
 
-Keeps two Project Σ installs (say a phone and a desktop) in step over your network, after TauriTavern's LAN Sync:
-pair them once by scanning a QR code, then pull or push characters, chats and lorebooks between them.
+**Keeps two Project Σ installs (a phone and a desktop, say) in step over your home network.** Pair them once, then copy characters, chats, lorebooks and the rest from one to the other, by hand or on a schedule. Modelled on TauriTavern's LAN Sync.
+
+> Made by a community member, not the Σ team. Read "What it reads, writes and sends" below before you install.
 
 ## Install
 
-Settings > Extensions > Install from this repository's git URL (or copy this folder into
-`extensions/installed/lan-sync/`), restart the server (LAN Sync has a server half), and switch it on. Do the same on
-both devices. Each device needs to listen on the network: `host: 0.0.0.0` in `data/server.yaml` (the default).
+1. On **both** devices, open **Settings > Extensions**, paste `https://github.com/DJLegends1011/sigma-lan-sync` and press **Install** (or copy this folder into `extensions/installed/lan-sync/`).
+2. Restart Σ (LAN Sync has a server half), then switch it on.
+3. Each device has to listen on the network: `host: 0.0.0.0` in `data/server.yaml`, which is the default.
 
-## Use
+## Pair two devices
 
-1. On one device, open **LAN Sync** (More Options) and press **Show a Pairing Code**.
-2. On the other, press **Scan a Code** and point the camera at it, or paste the link. A phone's own camera app works
-   too: the code opens `localhost:7788`, which is the phone's own Σ.
-3. Both screens show the same six digits. If they match, press **Allow** on the device that showed the code.
-4. On either device, **Sync From It** pulls the other device's library into this one. **Send to It** asks the other
-   device to pull from this one. **Check** shows what a sync would change, without changing anything.
+Open **LAN Sync** from the app menu on both devices. There are three ways to find the other one:
 
-What a sync carries, and how, is set in the panel:
+- **Nearby:** devices on the same Wi-Fi find each other on their own. Press **Refresh** if the other one isn't listed yet, then **Pair** next to it.
+- **Connect manually:** type the other device's address, such as `192.168.1.20:7788`.
+- **QR code:** press **Show QR Code** on one device. On the other, use **Live Camera**, **Take a Photo of Code** or **Scan Image**, or paste the pairing link. A phone's own camera app works too: the code opens `localhost:7788`, which is the phone's own Σ.
 
-- **Characters** (card, picture, tags, favourite, linked lorebooks, provider links and gallery items), **Chats**
-  (messages, chat attachments/pictures, characterless chats, Author's Note and other chat settings, and the unsent
-  draft), **Lorebooks** (worlds and global lorebook bindings), **Personas** (names, descriptions, pronouns, pictures,
-  bound lorebooks and active persona), **Prompt presets** (blocks, ordering and active preset), **Playlists** (folders
-  and character memberships), **Backgrounds** (chat wallpapers and bindings), and optionally **Connections** (LLM
-  profiles and API keys — off by default).
-- **Incremental** brings in what is new or changed. **Mirror** also removes what the other device does not have.
-- **Exact** lets the device you sync from win. **Prefer newer** keeps this device's edit when its own clock says it
-  is newer.
+Both screens then show the same six digits. If they match, press **Allow** on the device that was asked.
+
+## Sync
+
+Each paired device has three buttons:
+
+- **Download** copies the other device's library into this one.
+- **Upload** asks the other device to download from this one.
+- **Check** shows what a download would change, without changing anything.
+
+Under **Sync Preferences & Auto Sync** you choose what goes across:
+
+- **Characters** (card, picture, tags, favourite, linked lorebooks, provider links, gallery)
+- **Chats** (messages, attachments, characterless chats, Author's Note and other chat settings, the unsent draft)
+- **Lorebooks** (and which ones are global)
+- **Personas** (name, description, pronouns, picture, lorebooks, the active persona)
+- **Prompt presets**, **Playlists** and **Backgrounds**
+- **Settings & Saved Prompts** (Assistant and Studio prompts, NSFW toggles, extension settings)
+- **Connections** (AI connections and their API keys), off unless you turn it on
+- **Provider secrets** (site logins, tokens and emails), off unless you turn it on
+
+And how:
+
+- **Incremental** brings in what is new or changed. **Mirror** also deletes what the other device no longer has. It also gives presets and personas you made on both devices the other device's ids, so the two libraries match id for id. Chat messages keep their ids in both modes, so Chat Assistant proposals still find their message after a sync.
+- **Initiator wins (Exact)** lets the device you copy from win. **Newer copy wins (Prefer newer)** keeps this device's edit when it is the newer one.
+- **Auto sync** uploads to a device you pick on a timer (every 30 minutes by default) while Σ is running.
+
+If a sync leaves you with the same character twice, open that character's menu and pick **Merge Duplicate Into...**. It moves the duplicate's chats, gallery, tags and lorebook links onto the original, then deletes the duplicate.
+
+## What it reads, writes and sends
+
+**It has a server half** (code that runs on the computer hosting Σ). That half finds other devices, does the pairing, and copies the data.
+
+**Sends, and where:** everything stays on your own network.
+- **A "here I am" message** every 10 seconds on your local network (UDP port 47788, to `239.255.77.88` and your network's broadcast address) so other installs can find this one. It holds the device's name, platform, Σ port, addresses and public key, and nothing from your library.
+- **Your library, to a paired device that asks for it.** Only paired devices get an answer, and only for the kinds of data you ticked.
+- **Pairing requests,** to a device you chose to pair with.
+- Nothing goes to the internet, and nothing is sent to the extension's author.
+
+**Writes:**
+- Whatever a sync brings in, straight into Σ's database and media folders. **Mirror** also deletes things on this device. A sync can't be undone, so try **Check** first.
+- A few files in its own data folder: this device's id, the paired devices and their keys, and the Auto Sync settings. **Unpair** removes a device.
+- A temporary copy of the database while a sync runs, deleted when it finishes.
+
+**Reads:** your library, to send it to a paired device, and its own settings.
+
+Turning it off stops discovery and syncing. It does not undo syncs that already happened.
 
 ## How it works
 
-- Pairing: the QR code carries a one-time code, the device's addresses and its X25519 public key. The scanning device
-  sends its own key, both derive the pair's secret by key agreement (the secret never crosses the network), and the
-  six digits both screens show come from both keys, so a device standing in between would show different digits.
-- Every later request between the two is signed with that secret (HMAC-SHA256 over method, path, time and body). A
-  paired device can only read; "push" asks the other side to pull.
-- Direct SQLite Database + Media Sync: instead of crawling hundreds of HTTP endpoints, the source device creates an
-  atomic SQLite snapshot (`VACUUM INTO`) and strips local-only state (`change_log`, `x_lan_sync_*`, and `llm_profiles`
-  unless Connections sync is enabled). The receiving device attaches the snapshot (`ATTACH DATABASE ... AS remote`) and
-  merges all selected tables inside a single native SQLite transaction while SQLite triggers maintain FTS5 search
-  indexes and counters automatically, then streams any new or changed media files (`avatars`, `gallery`, `personas`,
-  `attachments`, `backgrounds`).
+- **Pairing:** the QR code (or the nearby message) carries the device's addresses and its X25519 public key. The two devices work out a shared secret from each other's keys, so the secret itself never crosses the network. The six digits come from both keys: a device sitting in between would show different digits.
+- **Every request after that is signed** with the secret (HMAC-SHA256 over method, path, time and body). A paired device can only read. "Upload" asks the other side to download.
+- **Copying:** the sending device takes a snapshot of its database (`VACUUM INTO`), leaving out device-only state (the change log, LAN Sync's own data, and connections or secrets unless you ticked them). The receiving device merges the ticked tables in one SQLite transaction, then fetches any new or changed pictures and attachments.
 
 ## Limits
 
-- Needs a server without accounts (single user).
-- Traffic between the two devices is plain HTTP, like Σ itself on your network. Requests are signed, but their
-  content is not encrypted: sync on networks you trust, or over a VPN such as Tailscale.
+- Needs a Σ server without accounts (single user).
+- Traffic between the two devices is plain HTTP, like Σ itself on your network. Requests are signed, but not encrypted: sync on networks you trust, or over a VPN such as Tailscale.
+
+## Licence
+
+GPL-3.0, see [LICENSE](LICENSE). Bundled: [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT) and [jsQR](https://github.com/cozmo/jsQR) (Apache-2.0, see `client/vendor/jsQR.LICENSE`).
 
 ## Tests
 
-```
+```bash
 node --test test/plan.test.mjs test/http.test.mjs
 node --test test/two-devices.test.mjs   # boots two real Σ servers; set SIGMA_DIR to your Σ checkout
 ```
-
-Vendored: [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT) and
-[jsQR](https://github.com/cozmo/jsQR) (Apache-2.0, see `client/vendor/jsQR.LICENSE`).
