@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makePlan, alignSource, planCounts } from '../server/plan.js';
-import { isAllowedSettingKey } from '../server/manifest.js';
+import { isAllowedSettingKey, isAllowedAppStoreKey } from '../server/manifest.js';
 import { buildPairLink, parsePairLink } from '../client/pair-link.js';
 
 const all = ['characters', 'chats', 'lorebooks', 'personas', 'presets', 'playlists'];
@@ -255,4 +255,17 @@ test('portableDigest is compared only between devices that make it the same way 
     // same recipe: portableDigest decides, even when the raw-id baseDigest differs
     assert.equal(plan({ portableDigest: 'p', pdv: 2 }, { portableDigest: 'p', pdv: 2, baseDigest: 'other' }), 0);
     assert.equal(plan({ portableDigest: 'p1', pdv: 2 }, { portableDigest: 'p2', pdv: 2 }), 1);
+});
+
+test('device-local app documents never sync; shared ones do', () => {
+    assert.equal(isAllowedAppStoreKey('search-index-upkeep'), false, 'each device keeps its own search-index tidy-up log');
+    assert.equal(isAllowedAppStoreKey('backup-schedule'), false);
+    assert.equal(isAllowedAppStoreKey('assistant-prompts'), true);
+    assert.equal(isAllowedAppStoreKey('creator-studio-prompts'), true);
+});
+
+test('a device-local document an older device still sends is not planned', () => {
+    const lib = (digest) => ({ characters: [], chats: [], worlds: [], settings: [], appStore: [{ key: 'search-index-upkeep', digest, updatedAt: 1 }, { key: 'assistant-prompts', digest, updatedAt: 1 }] });
+    const plan = makePlan(lib('a'), lib('b'), { datasets: ['settings'], mode: 'incremental', overwrite: 'exact' });
+    assert.deepEqual(plan.appStore.put, ['assistant-prompts']);
 });

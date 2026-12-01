@@ -68,6 +68,9 @@ export function isAllowedSettingKey(key, { includeConnections = false, includeSe
 export function isAllowedAppStoreKey(key) {
     if (!key || typeof key !== 'string') return false;
     if (key === 'backup-schedule' || key === 'persona-pictures' || key === 'chat-drafts') return false;
+    // this device's own search-index tidy-up log (Sigma server/db/fts-merge.js UPKEEP_KEY): each device rewrites it
+    // when it sits idle, so it never matches and Check would offer "1 setting" forever
+    if (key === 'search-index-upkeep') return false;
     if (key.startsWith('st-migration-') || key.startsWith('ext-lan-sync')) return false;
     return true;
 }

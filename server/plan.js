@@ -1,3 +1,4 @@
+import { isAllowedAppStoreKey } from './manifest.js';
 // The plan a pull runs: what the source holds that this library lacks or holds differently, and (in Mirror)
 // what this library holds that the source does not. Pure, so it is tested on its own.
 //
@@ -322,6 +323,8 @@ export function makePlan(source, target, { datasets, mode, overwrite }) {
         const srcDocs = source.appStore || [];
         const tgtDocs = new Map((target.appStore || []).map(d => [d.key, d]));
         for (const s of srcDocs) {
+            // an older device still lists documents this version keeps device-local
+            if (!isAllowedAppStoreKey(s.key)) continue;
             const t = tgtDocs.get(s.key);
             if (!t) { plan.appStore.put.push(s.key); continue; }
             if (t.digest === s.digest) continue;
