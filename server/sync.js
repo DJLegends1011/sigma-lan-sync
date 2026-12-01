@@ -793,6 +793,24 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
                 const chatUpdateCols = writableCols('chats').filter(c => !['id', 'message_count', 'last_mes'].includes(c));
                 const upsertChat = db.prepare(upsertSql('chats', ['id'], chatUpdateCols));
                 const insMsg = db.prepare(upsertSql('chat_messages', ['chat_id', 'seq'], null, true));
+                // a message keeps the id it has on the source, so what points at it there (an Assistant proposal's
+                // message, a picture link) points at the same message here
+                const insMsgWithId = db.prepare(upsertSql('chat_messages', ['chat_id', 'seq']));
+                const msgById = db.prepare('SELECT * FROM chat_messages WHERE id = ?');
+                // another chat's message holding the id the source gives this one moves to a fresh id, its picture
+                // links with it (delete + insert, so the search index and the message counts follow); when that
+                // chat syncs too it takes its own source ids
+                const moveBlocker = (id) => {
+                    const row = msgById.get(id);
+                    if (!row) return;
+                    const links = db.prepare('SELECT attachment_id, pos FROM message_attachments WHERE message_id = ?').all(id);
+                    db.prepare('DELETE FROM message_attachments WHERE message_id = ?').run(id);
+                    db.prepare('DELETE FROM chat_messages WHERE id = ?').run(id);
+                    const fresh = Number(insMsg.run(row).lastInsertRowid);
+                    for (const l of links) {
+                        db.prepare('INSERT OR REPLACE INTO message_attachments (message_id, attachment_id, pos) VALUES (?, ?, ?)').run(fresh, l.attachment_id, l.pos);
+                    }
+                };
                 const upsertAtt = db.prepare(upsertSql('attachments', null, null, true));
 
                 const syncChatFull = (srcChatId, dstChatId, dstCharId) => {
@@ -829,7 +847,13 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
                     const msgs = db.prepare('SELECT * FROM remote.chat_messages WHERE chat_id = ? ORDER BY seq').all(srcChatId);
                     const msgIdMap = new Map();
                     for (const m of msgs) {
-                        const info = insMsg.run({ ...m, chat_id: dstChatId });
+                        let info;
+                        if (Number.isInteger(m.id) && m.id > 0) {
+                            moveBlocker(m.id);
+                            info = insMsgWithId.run({ ...m, chat_id: dstChatId });
+                        } else {
+                            info = insMsg.run({ ...m, chat_id: dstChatId });
+                        }
                         msgIdMap.set(m.id, Number(info.lastInsertRowid));
                     }
 

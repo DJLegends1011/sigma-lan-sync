@@ -1184,3 +1184,31 @@ test('Mirror adoption: a persona that changed keeps its new avatar under the ado
     const pin = (await phone.api(`/presets/resolve?chatId=${ids.deskChat}`)).body.override;
     assert.ok(pin && phoneDups.includes(pin), `the chat keeps a pin to an existing Dup Preset (got ${pin})`);
 });
+
+test('a synced chat keeps its message ids on the other device, even where that id was taken there, and Check settles at 0', async () => {
+    const ok = (r) => { assert.ok(r.status < 300, JSON.stringify(r.body)); return r.body; };
+    ok(await phone.api('/settings', 'PATCH', { 'ext:lan-sync:mode': 'incremental', 'ext:lan-sync:overwrite': 'exact' }));
+    const msgs = (who, n) => Array.from({ length: n }, (_, i) => ({ name: i % 2 ? 'You' : 'Nova', is_user: i % 2 === 1, is_system: false, mes: `${who} line ${i}`, send_date: 1790000000000 + i, extra: {} }));
+    const idsOf = async (device, chatId) => (await device.api(`/chats/${chatId}`)).body.messages.map(m => m.id);
+    // a chat made on each device: their message ids come from each device's own counter, so they overlap
+    const deskChat = ok(await desk.api(`/characters/${ids.nova}/chats`, 'POST', { name: 'Ids from the desk', messages: msgs('desk', 6) })).id;
+    const phoneChat = ok(await phone.api(`/characters/${ids.nova}/chats`, 'POST', { name: 'Ids from the phone', messages: msgs('phone', 6) })).id;
+    const deskIds = await idsOf(desk, deskChat);
+
+    await pull(phone, deskId);
+    assert.deepEqual(await idsOf(phone, deskChat), deskIds, 'the phone holds the desk chat under the desk\'s message ids');
+    const phoneTexts = (await phone.api(`/chats/${phoneChat}`)).body.messages.map(m => m.content);
+    assert.deepEqual(phoneTexts, msgs('phone', 6).map(m => m.mes), 'the phone\'s own chat lost nothing where its ids were taken');
+
+    await pull(desk, phoneId);
+    assert.deepEqual(await idsOf(desk, phoneChat), await idsOf(phone, phoneChat), 'the desk holds the phone chat under the phone\'s ids');
+    assert.deepEqual(await idsOf(desk, deskChat), deskIds, 'and its own chat kept its ids');
+    // every chat now carries the same ids on both devices
+    await pull(phone, deskId);
+    assert.deepEqual(nothingToDo(await dryRun(phone, deskId)), [], 'Phone Check is 0');
+    assert.deepEqual(nothingToDo(await dryRun(desk, phoneId)), [], 'Desktop Check is 0');
+    // a message moved off a taken id is still in the search index under its new id
+    const search = (await phone.api('/chats/search?q=phone%20line%203')).body;
+    const hits = JSON.stringify(search);
+    assert.ok(hits.includes(phoneChat), `a moved message is still found by search: ${hits.slice(0, 400)}`);
+});
