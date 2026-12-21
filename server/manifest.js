@@ -5,6 +5,11 @@ import { fileURLToPath } from 'node:url';
 import { canon, sha256 } from './crypto.js';
 
 export const DATASETS = ['characters', 'chats', 'lorebooks', 'personas', 'presets', 'playlists', 'backgrounds', 'settings', 'connections'];
+
+/** Sigma 1.8.0+ (migration 100): a lorebook's counts, stamps and placeholder flag live in world_facts, not worlds. */
+export function hasWorldFacts(db, schema = 'main') {
+    return !!db.prepare(`SELECT 1 FROM ${schema}.sqlite_master WHERE type = 'table' AND name = 'world_facts'`).get();
+}
 const PAGE = 1000;
 const EXT_ID_RE = /^[a-z0-9][a-z0-9-]{1,59}$/;
 
@@ -461,7 +466,11 @@ export function buildManifestFromDb(db, paths, store, { datasets = DATASETS, inc
     }
 
     if (want.has('lorebooks')) {
-        const worlds = db.prepare('SELECT name, data, updated_at, placeholder FROM worlds WHERE placeholder = 0 ORDER BY name COLLATE NOCASE').all();
+        // Sigma 1.8.0 (migration 100) moved a book's stamps and placeholder flag from worlds to world_facts
+        const worlds = hasWorldFacts(db)
+            ? db.prepare(`SELECT w.name, w.data, f.updated_at, f.placeholder FROM worlds w JOIN world_facts f ON f.world_name = w.name
+                WHERE f.placeholder = 0 ORDER BY w.name COLLATE NOCASE`).all()
+            : db.prepare('SELECT name, data, updated_at, placeholder FROM worlds WHERE placeholder = 0 ORDER BY name COLLATE NOCASE').all();
         const entryStmt = db.prepare('SELECT uid, data FROM world_entries WHERE world_name = ? ORDER BY uid');
         let wsRows = [];
         try {

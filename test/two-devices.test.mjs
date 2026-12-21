@@ -371,6 +371,32 @@ test('mirror removes on the phone what the desktop no longer holds', async () =>
     assert.equal((await phone.api(`/characters/${ids.nova}`)).status, 200);
 });
 
+test('Sigma 1.8.0 world_facts: a book arrives real, and its deletion on the desktop leaves no stray facts row on the phone', async () => {
+    const wren = await desk.call('importCard', { name: 'Wren', description: 'A cartographer.', first_mes: 'Hey.' });
+    let r = await desk.api(`/worlds/${encodeURIComponent('Atlas Lore')}`, 'PUT', { entries: { 0: { uid: 0, key: ['atlas'], content: 'Maps.' } } });
+    assert.ok(r.status < 300, JSON.stringify(r.body));
+    r = await desk.api(`/characters/${wren.id}/worlds`, 'PUT', { worlds: ['Atlas Lore'] });
+    assert.ok(r.status < 300, JSON.stringify(r.body));
+    await pull(phone, deskId);
+
+    const phoneDb = await phone.call('dbFile');
+    const deskDb = await desk.call('dbFile');
+    const read = (file, fn) => { const db = new Database(file, { readonly: true }); try { return fn(db); } finally { db.close(); } };
+    const fact = (file) => read(file, db => db.prepare("SELECT placeholder FROM world_facts WHERE world_name = 'Atlas Lore'").get());
+    assert.deepEqual({ ...fact(phoneDb) }, { placeholder: 0 });
+
+    // Mirror is still on from the test above. The desktop deletes the bound book; whatever core leaves there
+    // (gone, or a placeholder the card still names), the phone matches it, with no orphan facts row.
+    r = await desk.api(`/worlds/${encodeURIComponent('Atlas Lore')}`, 'DELETE');
+    assert.ok(r.status < 300, JSON.stringify(r.body));
+    await pull(phone, deskId);
+    const deskFact = fact(deskDb);
+    const phoneFact = fact(phoneDb);
+    assert.equal(phoneFact?.placeholder ?? null, deskFact?.placeholder ?? null, `desk ${JSON.stringify(deskFact)} vs phone ${JSON.stringify(phoneFact)}`);
+    assert.equal(read(phoneDb, db => db.prepare('SELECT COUNT(*) FROM world_facts f LEFT JOIN worlds w ON w.name = f.world_name WHERE w.name IS NULL').pluck().get()), 0, 'no orphan world_facts rows');
+    assert.deepEqual(nothingToDo(await dryRun(phone, deskId)), []);
+});
+
 test('direct QR-less pairing, peer renaming, and auto-sync configuration work without a camera', async () => {
     // Unpair first, then re-pair via /pairing/direct using only the desktop's host:port
     const unpPhone = await phone.ext(`/peers/${deskId}`, 'DELETE');

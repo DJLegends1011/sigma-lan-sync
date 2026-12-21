@@ -13,6 +13,7 @@ import {
     isAllowedSettingKey,
     isAllowedAppStoreKey,
     installedExtensionIds,
+    hasWorldFacts,
 } from './manifest.js';
 import { makePlan, planCounts, planSize, alignSource } from './plan.js';
 import { sha256 } from './crypto.js';
@@ -326,6 +327,7 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
             if (want.has('lorebooks')) {
                 const upsertWorld = db.prepare(upsertSql('worlds', ['name']));
                 const insEntry = db.prepare(upsertSql('world_entries', ['world_name', 'uid'], null, true));
+                const worldFacts = hasWorldFacts(db);
                 for (const name of plan.worlds.put) {
                     const rw = db.prepare('SELECT * FROM remote.worlds WHERE name = ?').get(name);
                     if (!rw) continue;
@@ -333,6 +335,8 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
                     db.prepare('DELETE FROM world_entries WHERE world_name = ?').run(name);
                     const entries = db.prepare('SELECT * FROM remote.world_entries WHERE world_name = ?').all(name);
                     for (const e of entries) insEntry.run(e);
+                    // only real books are planned: a local placeholder of that name is a book now, even with no entries
+                    if (worldFacts) db.prepare('UPDATE world_facts SET placeholder = 0 WHERE world_name = ?').run(name);
                 }
                 if (mirror) {
                     for (const name of plan.worlds.delete) {
@@ -342,6 +346,8 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
                         db.prepare('DELETE FROM char_worlds WHERE world_name = ?').run(name);
                         db.prepare('DELETE FROM chat_worlds WHERE world_name = ?').run(name);
                         db.prepare('DELETE FROM persona_worlds WHERE world_name = ?').run(name);
+                        // foreign keys are off for the merge, so world_facts' ON DELETE CASCADE doesn't fire
+                        if (worldFacts) db.prepare('DELETE FROM world_facts WHERE world_name = ?').run(name);
                         db.prepare('DELETE FROM worlds WHERE name = ?').run(name);
                     }
                     db.exec('DELETE FROM global_worlds');
@@ -377,8 +383,18 @@ function mergeSnapshotIntoDb({ db, paths, ctx, tmpSnap, plan, datasets, includeS
             }
 
             // Ensure any placeholder worlds referenced by characters/personas/chats exist
+            // Sigma 1.8.0+: core's own ensureWorld mints it (worlds row + world_facts placeholder flag)
+            const coreEnsureWorld = ctx?.stores?.worldLinks?.ensureWorld;
+            const worldFactsHere = hasWorldFacts(db);
             const ensureWorldPlaceholder = (worldName) => {
                 if (!worldName) return;
+                if (worldFactsHere) {
+                    if (typeof coreEnsureWorld === 'function') { coreEnsureWorld(db, worldName); return; }
+                    if (db.prepare('SELECT 1 FROM worlds WHERE name = ?').get(worldName)) return;
+                    db.prepare("INSERT INTO worlds (name, data) VALUES (?, '{}')").run(worldName);
+                    db.prepare('UPDATE world_facts SET placeholder = 1 WHERE world_name = ?').run(worldName);
+                    return;
+                }
                 db.prepare(`
                     INSERT OR IGNORE INTO worlds (name, data, entry_count, placeholder, created_at, updated_at)
                     VALUES (?, '{"entries":{}}', 0, 1, ?, ?)
