@@ -20,6 +20,8 @@ Open **LAN Sync** from the app menu on both devices. There are three ways to fin
 
 Both screens then show the same six digits. If they match, press **Allow** on the device that was asked.
 
+**"Could not reach" on Android 17 or newer:** Android blocks an app from your local network until you allow it, even when the other device shows as Nearby. Open **Settings > Apps > Termux** (or the app that runs Σ) **> Permissions** and allow **Nearby devices**.
+
 ## Sync
 
 Each paired device has three buttons:
@@ -85,5 +87,6 @@ GPL-3.0, see [LICENSE](LICENSE). Bundled: [qrcode-generator](https://github.com/
 
 ```bash
 node --test test/plan.test.mjs test/http.test.mjs
+node --test test/android-hint.test.mjs  # boots one real Σ server as an Android device
 node --test test/two-devices.test.mjs   # boots two real Σ servers; set SIGMA_DIR to your Σ checkout
 ```

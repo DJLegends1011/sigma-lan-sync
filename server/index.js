@@ -9,7 +9,7 @@ import { parsePairLink, buildPairLink } from '../client/pair-link.js';
 import { randomId, keyPair, deriveSecret, shortCode, hmac, safeEqual, verifySignature } from './crypto.js';
 import { makeStore, deviceName } from './store.js';
 import { createLanDiscovery, detectPlatform } from './discovery.js';
-import { localBase, localClient, peerClient, pairingCall, firstReachable, listenInfo, reachableAddresses, remoteIp } from './http.js';
+import { localBase, localClient, peerClient, androidHint, pairingCall, firstReachable, listenInfo, reachableAddresses, remoteIp } from './http.js';
 import { buildManifestFromDb, buildFileManifest, walk, chatRows, characterWorlds, playlistMembers, DATASETS, enabledLanSyncExtensions } from './manifest.js';
 import { runPull, createDbSnapshot, resolveMediaFile, mergeDuplicateCharacter } from './sync.js';
 
@@ -177,7 +177,7 @@ export function register(router, ctx) {
                 st.lastAttemptAtMs = Date.now();
                 try {
                     const { mode: _m, ...options } = syncOptions(db);
-                    const peer = peerClient({ address: targetAddress, deviceId: me.deviceId, secret: record.secret });
+                    const peer = peerClient({ address: targetAddress, deviceId: me.deviceId, secret: record.secret, here: me.platform, there: record.platform });
                     await peer.json('/peer/pull-request', { method: 'POST', json: { port, options }, timeout: 10_000 });
                     store.updatePeer(record.id, { address: targetAddress, lastPushRequestAt: Date.now() });
                     st.lastAcceptedAtMs = Date.now();
@@ -472,7 +472,7 @@ export function register(router, ctx) {
         const address = await firstReachable(target.addresses, { signal: hangUp.signal });
         if (hangUp.signal.aborted) return;
         if (!address) {
-            return res.end(`${JSON.stringify({ error: `Could not reach ${target.name} at ${target.addresses.join(', ')}. Check both devices are on the same network.` })}\n`);
+            return res.end(`${JSON.stringify({ error: `Could not reach ${target.name} at ${target.addresses.join(', ')}. Check both devices are on the same network.${androidHint(platform, target.platform)}` })}\n`);
         }
         line({ step: 'reached', address });
 
@@ -646,7 +646,7 @@ export function register(router, ctx) {
         const { store, me } = parts(req);
         const db = req.db;
         const paths = req.paths;
-        const peer = peerClient({ address: peerRecord.address, deviceId: me.deviceId, secret: peerRecord.secret });
+        const peer = peerClient({ address: peerRecord.address, deviceId: me.deviceId, secret: peerRecord.secret, here: me.platform, there: peerRecord.platform });
         return ctx.jobs.run(db, {
             key: `pull-${peerRecord.id}`,
             label,
@@ -678,7 +678,7 @@ export function register(router, ctx) {
         const options = syncOptions(req.db);
         const displayName = record.customName || record.name;
         if (req.body?.dryRun) {
-            const peer = peerClient({ address: record.address, deviceId: me.deviceId, secret: record.secret });
+            const peer = peerClient({ address: record.address, deviceId: me.deviceId, secret: record.secret, here: me.platform, there: record.platform });
             try {
                 const { counts, missingExtensions } = await runPull({ db: req.db, paths: req.paths, ctx, peer, store, aliases: record.aliases || {}, options: { ...options, dryRun: true } });
                 return res.json({ counts, options, missingExtensions: missingExtensions || [] });
@@ -694,7 +694,7 @@ export function register(router, ctx) {
         const record = store.peer(req.params.id);
         if (!record) return res.status(404).json({ error: 'No such paired device' });
         const { mode, ...options } = syncOptions(req.db);
-        const peer = peerClient({ address: record.address, deviceId: me.deviceId, secret: record.secret });
+        const peer = peerClient({ address: record.address, deviceId: me.deviceId, secret: record.secret, here: me.platform, there: record.platform });
         try {
             const answer = await peer.json('/peer/pull-request', { method: 'POST', json: { port, options }, timeout: 10_000 });
             store.updatePeer(record.id, { lastPushRequestAt: Date.now() });

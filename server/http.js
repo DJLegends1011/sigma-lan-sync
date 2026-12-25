@@ -85,8 +85,19 @@ export function localClient(base) {
     };
 }
 
+/**
+ * What to try when a device cannot be reached and one side is Android: since Android 17 an app needs the
+ * Nearby devices permission to talk to the local network, and without it a connection just times out.
+ * Answers '' when neither side is Android.
+ */
+export function androidHint(here, there) {
+    if (here !== 'android' && there !== 'android') return '';
+    const which = here === 'android' ? 'this device' : 'the Android device';
+    return ` On Android 17 or newer, also allow the Nearby devices permission on ${which}: Settings > Apps > Termux (or the app that runs Σ) > Permissions.`;
+}
+
 /** A client for a paired device's server half: every request signed with the pair's secret. */
-export function peerClient({ address, deviceId, secret }) {
+export function peerClient({ address, deviceId, secret, here, there }) {
     const base = `http://${address}`;
     const request = async (path, { method = 'GET', json, signal, timeout = 30_000, ok = true } = {}) => {
         const full = `${EXT_ROOT}${path}`;
@@ -98,7 +109,10 @@ export function peerClient({ address, deviceId, secret }) {
             resp = await fetch(`${base}${full}`, { method, headers, body: method === 'GET' ? undefined : bodyText, signal: withTimeout(signal, timeout) });
         } catch (e) {
             if (signal?.aborted) throw e;
-            throw new Error(`could not reach ${address}: ${e.cause?.code || e.message}`);
+            const code = e.cause?.code;
+            // a refused connection did get there, so no permission is in the way
+            const hint = code === 'ECONNREFUSED' ? '' : androidHint(here, there);
+            throw new Error(`could not reach ${address}: ${code || e.message}${hint && `.${hint}`}`);
         }
         if (ok && !resp.ok) throw await errorOf(resp);
         return resp;
